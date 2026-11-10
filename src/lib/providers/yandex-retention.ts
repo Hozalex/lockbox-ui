@@ -3,17 +3,8 @@ import { getEnvKind } from "@/lib/env-accent";
 import { log } from "@/lib/logger";
 import type { AddVersionRequest, SecretVersion } from "@/lib/types";
 
-export function retentionCandidates(versions: SecretVersion[], currentId: string, keep: number) {
-  const active = versions.filter((v) => v.status === "ACTIVE")
-    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id.localeCompare(a.id));
-  // Always protect the actual current version, including after a rollback.
-  const protectedIds = new Set([currentId]);
-  for (const version of active) {
-    if (protectedIds.size >= keep) break;
-    protectedIds.add(version.id);
-  }
-  return active.filter((v) => !protectedIds.has(v.id));
-}
+import { retentionCandidates } from "@/lib/version-retention";
+export { retentionCandidates } from "@/lib/version-retention";
 
 export async function addVersionWithRetention(secretId: string, body: AddVersionRequest) {
   // Resolve the policy before writing, so a missing folder cannot turn into an

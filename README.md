@@ -17,7 +17,7 @@ Web UI for managing secrets in **Yandex Cloud Lockbox (Kazakhstan)** or
 | Delete a secret | Delete through the provider API | Scheduled deletion with recovery window |
 | Restore a pending secret deletion | Not supported | Supported |
 | Remove a version | Scheduled destruction, cancellable | Set `expire_time`; no cancellation in this UI |
-| Automatic old-version retention | Applied after adding a version through the app | No automatic cleanup on version creation |
+| Automatic old-version retention | Applied after adding a version through the app | Applied after adding a version through the app using expiration |
 
 Huawei version expiration is not physical deletion: expired versions remain in
 CSMS and are displayed as `EXPIRED`.
@@ -112,11 +112,11 @@ region selector.
 Grant these roles at the managed cloud/folder scope. Cloud-level discovery
 permissions are needed to populate the normal cloud/folder selector.
 
-#### Automatic version retention
+#### Automatic version retention (both providers)
 
 After a version is successfully added through this application:
 
-| Folder | Active versions retained | Destruction delay for older active versions |
+| Environment | Active versions retained | Removal/expiration delay for older active versions |
 |---|---|---|
 | Name contains `prod`, case-insensitive | Current + newest other active version | 30 days |
 | Other folders | Current only | 5 days |
@@ -126,6 +126,13 @@ versions are not rescheduled. This is triggered by the app's version-creation
 flow, not a periodic cloud job. Versions added outside the application are
 processed on the next version creation through the app. Cleanup failure returns
 a warning without undoing the newly created version.
+
+For Yandex this schedules version destruction. For Huawei the same policy sets
+`expire_time`: CSMS retains the version and the UI shows it as `EXPIRED` after
+the deadline. The environment comes from the secret's `environment` tag;
+missing or unconfigured environments are rejected before creating a version.
+Automatic Huawei retention always uses the 30/5-day policy above; the
+`HUAWEI_VERSION_RETENTION_DAYS` setting applies only to manual version removal.
 
 ### Huawei Cloud CSMS
 
@@ -141,7 +148,7 @@ Set `SECRETS_PROVIDER=huawei` and the following settings:
 | `HUAWEI_KMS_DEFAULTS` | No | Environment-to-key-alias map; fallback `csms/default` |
 | `HUAWEI_FREE_NAMING_ENVS` | No | Environments exempt from automatic name prefixes |
 | `HUAWEI_SECRET_DELETION_DAYS` | No | Recovery window: default `prod:30,*:7`, validated range 7–30 days |
-| `HUAWEI_VERSION_RETENTION_DAYS` | No | Expiration delay when a version is marked for removal: default `prod:30,*:10` |
+| `HUAWEI_VERSION_RETENTION_DAYS` | No | Manual version removal expiration delay: default `prod:30,*:10`; automatic retention uses 30/5 days |
 
 Maps use `environment:value` pairs separated by commas, with `*` as fallback.
 For example: `HUAWEI_KMS_DEFAULTS=prod:example-prod-key,*:csms/default`.

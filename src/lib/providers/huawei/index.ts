@@ -12,6 +12,8 @@ import {
 import { hwRequest } from "@/lib/providers/huawei/client";
 import { PayloadCache } from "@/lib/payload-cache";
 import { ListCache } from "@/lib/providers/huawei/list-cache";
+import { getEnvKind } from "@/lib/env-accent";
+import { retentionCandidates } from "@/lib/version-retention";
 import type { Payload } from "@/lib/types";
 import type { Secret } from "@/lib/types";
 
@@ -108,6 +110,21 @@ async function readVersion(name: string, versionId: string) {
     version: { secret_string?: string; secret_binary?: string };
   }>({ method: "GET", path: `/secrets/${enc(name)}/versions/${enc(versionId)}` });
   return version ?? {};
+}
+
+async function expireVersion(name: string, version: HwVersionMeta, days: number) {
+  if (version.version_stages?.includes("SYSCURRENT")) {
+    throw new ProviderApiError(400, "Нельзя удалить текущую версию — сначала сделайте текущей другую");
+  }
+  for (const stage of version.version_stages ?? []) {
+    if (BUILTIN_STAGES.includes(stage)) continue;
+    await hwRequest({ method: "DELETE", path: `/secrets/${enc(name)}/stages/${enc(stage)}` });
+  }
+  await hwRequest({
+    method: "PUT",
+    path: `/secrets/${enc(name)}/versions/${enc(version.id)}`,
+    body: { expire_time: Date.now() + days * DAY_MS },
+  });
 }
 
 interface HwKmsKey {
@@ -455,7 +472,10 @@ export const huaweiProvider: SecretsProvider = {
   },
 
   async addVersion(name, body) {
-    await showSecret(name);
+    const secret = await showSecret(name);
+    // Determine policy before writing. Never guess non-prod from a missing tag.
+    const env = requireEnvironment(environmentOf(await secretTags(secret.id)) ?? "");
+    const prod = getEnvKind(env) === "prod";
     const currentId = currentVersionId(await versionMetas(name));
     if (body.baseVersionId && currentId && body.baseVersionId !== currentId) {
       throw new ProviderApiError(409, "Секрет был изменён другим пользователем — обновите страницу");
@@ -469,33 +489,38 @@ export const huaweiProvider: SecretsProvider = {
         : { format: "json" as const, entries: [] };
       secretString = applyPayloadChanges(current, body.payloadEntries ?? []);
     }
-    await hwRequest({
+    const created = await hwRequest<{ version_metadata?: HwVersionMeta }>({
       method: "POST",
       path: `/secrets/${enc(name)}/versions`,
       body: { secret_string: secretString },
     });
-    return op(name);
+    const result = op(name);
+    try {
+      const versions = await versionMetas(name);
+      const newId = created.version_metadata?.id;
+      const current = currentVersionId(versions);
+      if (!newId || !current || !versions.some((v) => v.id === newId)) {
+        throw new Error("Новая версия ещё не появилась в списке; очистка пропущена");
+      }
+      const candidates = retentionCandidates(versions.map((v) => mapVersion(name, v)), current, prod ? 2 : 1);
+      for (const candidate of candidates) {
+        await expireVersion(name, versions.find((v) => v.id === candidate.id)!, prod ? 30 : 5);
+      }
+      return result;
+    } catch (error) {
+      const warning = `Версия создана, но автоматическая очистка не завершена: ${(error as Error).message}`;
+      log.warn(warning);
+      return { ...result, warnings: [warning] };
+    }
   },
 
   async scheduleVersionDestruction(name, body) {
     const secret = await showSecret(name);
     const v = (await versionMetas(name)).find((m) => m.id === body.versionId);
     if (!v) throw new ProviderApiError(404, `Версия ${body.versionId} не найдена`);
-    if (v.version_stages?.includes("SYSCURRENT")) {
-      throw new ProviderApiError(400, "Нельзя удалить текущую версию — сначала сделайте текущей другую");
-    }
-    // Drop custom stages so the version is no longer referenced (built-ins can't be removed).
-    for (const stage of v.version_stages ?? []) {
-      if (BUILTIN_STAGES.includes(stage)) continue;
-      await hwRequest({ method: "DELETE", path: `/secrets/${enc(name)}/stages/${enc(stage)}` });
-    }
     const env = environmentOf(await secretTags(secret.id)) ?? "";
     const days = envMapGet(getHuaweiConfig().versionRetentionDays, env);
-    await hwRequest({
-      method: "PUT",
-      path: `/secrets/${enc(name)}/versions/${enc(v.id)}`,
-      body: { expire_time: Date.now() + days * DAY_MS },
-    });
+    await expireVersion(name, v, days);
     return op(name, `Версия ${v.id} истечёт через ${days} дн.`);
   },
 
