@@ -368,6 +368,7 @@ export function SecretDetail({ secretId, folderName = null }: SecretDetailProps)
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           description: `Откат к версии ${versionId.substring(0, 8)}...`,
+          plainText: payloadData.plainText,
           payloadEntries: versionEntries.map((e: { key: string; textValue?: string; binaryValue?: string }) => ({
             key: e.key,
             textValue: e.textValue || e.binaryValue || "",
@@ -382,6 +383,10 @@ export function SecretDetail({ secretId, folderName = null }: SecretDetailProps)
       }
 
       // 3. Reload everything
+      const result = await res.json();
+      if (Array.isArray(result.warnings) && result.warnings.length > 0) {
+        window.alert(result.warnings.join("\n"));
+      }
       await loadAll();
     } catch (e) {
       console.error(e);

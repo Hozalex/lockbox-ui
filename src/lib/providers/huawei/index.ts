@@ -27,10 +27,12 @@ import {
   environmentOf,
   ensureNamePrefix,
   HUAWEI_SECRET_NAME_RE,
+  PLAIN_KEY,
   mapSecret,
   mapVersion,
   parsePayload,
   serializeEntries,
+  textVersionTag,
   userLabels,
   type HwSecretMeta,
   type HwVersionMeta,
@@ -110,6 +112,21 @@ async function readVersion(name: string, versionId: string) {
     version: { secret_string?: string; secret_binary?: string };
   }>({ method: "GET", path: `/secrets/${enc(name)}/versions/${enc(versionId)}` });
   return version ?? {};
+}
+
+async function readParsedVersion(name: string, secretId: string, id: string, tags?: Tag[]) {
+  const version = await readVersion(name, id);
+  const parsed = parsePayload(version);
+  if (parsed.format !== "json") return parsed;
+  const marker = textVersionTag(id);
+  const asText = (tags ?? await secretTags(secretId)).some(
+    (tag) => tag.key === marker.key && tag.value === marker.value
+  );
+  return asText ? parsePayload(version, true) : parsed;
+}
+
+function needsTextMarker(text: string | undefined): boolean {
+  return text !== undefined && parsePayload({ secret_string: text }).format === "json";
 }
 
 async function expireVersion(name: string, version: HwVersionMeta, days: number) {
@@ -382,6 +399,8 @@ export const huaweiProvider: SecretsProvider = {
     const tags: Tag[] = [
       { key: ENVIRONMENT_TAG, value: env },
       { key: CREATED_BY_TAG, value: CREATED_BY_VALUE },
+      // Huawei numbers the initial version v1.
+      ...(needsTextMarker(body.versionPlainText) ? [textVersionTag("v1")] : []),
       ...Object.entries(labels).map(([key, value]) => ({ key, value })),
     ];
     try {
@@ -453,7 +472,7 @@ export const huaweiProvider: SecretsProvider = {
     // the current version afresh and check scope before consulting the cache.
     const c = getHuaweiConfig();
     return payloadCache.get(JSON.stringify([c.region, c.projectId, secret.id, id]), async () => {
-      const parsed = parsePayload(await readVersion(name, id));
+      const parsed = await readParsedVersion(name, secret.id, id);
       return {
         versionId: id,
         entries: parsed.entries,
@@ -474,20 +493,24 @@ export const huaweiProvider: SecretsProvider = {
   async addVersion(name, body) {
     const secret = await showSecret(name);
     // Determine policy before writing. Never guess non-prod from a missing tag.
-    const env = requireEnvironment(environmentOf(await secretTags(secret.id)) ?? "");
+    const tags = await secretTags(secret.id);
+    const env = requireEnvironment(environmentOf(tags) ?? "");
     const prod = getEnvKind(env) === "prod";
     const currentId = currentVersionId(await versionMetas(name));
     if (body.baseVersionId && currentId && body.baseVersionId !== currentId) {
       throw new ProviderApiError(409, "Секрет был изменён другим пользователем — обновите страницу");
     }
     let secretString: string;
+    let textMode = body.plainText !== undefined;
     if (body.plainText !== undefined) {
       secretString = requirePlainText(body.plainText);
     } else {
       const current = currentId
-        ? parsePayload(await readVersion(name, currentId))
+        ? await readParsedVersion(name, secret.id, currentId, tags)
         : { format: "json" as const, entries: [] };
-      secretString = applyPayloadChanges(current, body.payloadEntries ?? []);
+      const changes = body.payloadEntries ?? [];
+      secretString = applyPayloadChanges(current, changes);
+      textMode = current.format === "plain" && changes.every((entry) => entry.key === PLAIN_KEY);
     }
     const created = await hwRequest<{ version_metadata?: HwVersionMeta }>({
       method: "POST",
@@ -495,6 +518,18 @@ export const huaweiProvider: SecretsProvider = {
       body: { secret_string: secretString },
     });
     const result = op(name);
+    const warnings: string[] = [];
+    if (textMode && needsTextMarker(secretString)) {
+      try {
+        const id = created.version_metadata?.id;
+        if (!id) throw new Error("Huawei не вернул ID новой версии");
+        await batchTags(secret.id, "create", [textVersionTag(id)]);
+      } catch {
+        const warning = "Версия сохранена, но Huawei не подтвердил отметку формата «Текст».";
+        log.warn(warning);
+        warnings.push(warning);
+      }
+    }
     try {
       const versions = await versionMetas(name);
       const newId = created.version_metadata?.id;
@@ -506,12 +541,12 @@ export const huaweiProvider: SecretsProvider = {
       for (const candidate of candidates) {
         await expireVersion(name, versions.find((v) => v.id === candidate.id)!, prod ? 30 : 5);
       }
-      return result;
     } catch (error) {
       const warning = `Версия создана, но автоматическая очистка не завершена: ${(error as Error).message}`;
       log.warn(warning);
-      return { ...result, warnings: [warning] };
+      warnings.push(warning);
     }
+    return warnings.length ? { ...result, warnings } : result;
   },
 
   async scheduleVersionDestruction(name, body) {

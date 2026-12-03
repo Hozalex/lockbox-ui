@@ -105,4 +105,31 @@ describe("Huawei automatic version retention", () => {
       { method: "DELETE", path: "/secrets/example-secret/stages/custom" },
     ]);
   });
+
+  it("preserves JSON entered as text without changing the Huawei value", async () => {
+    const raw = '{\n  "nested": {"enabled": true}\n}\n';
+    const upstream = vi.mocked(hwRequest).getMockImplementation()!;
+    let tags = [{ key: "environment", value: "prod" }];
+    vi.mocked(hwRequest).mockImplementation(async (request) => {
+      if (request.path === "/csms/uuid/tags") return { tags };
+      if (request.path === "/csms/uuid/tags/action") {
+        tags = [...tags, ...(request.body as { tags: typeof tags }).tags];
+        return {};
+      }
+      if (request.path.endsWith("/versions/v4") && request.method === "GET") {
+        return { version: { secret_string: raw } };
+      }
+      return upstream(request);
+    });
+
+    await huaweiProvider.addVersion("example-secret", { payloadEntries: [], plainText: raw });
+    expect(hwRequest).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/secrets/example-secret/versions",
+      body: { secret_string: raw },
+    }));
+    expect(await huaweiProvider.getPayload("example-secret", "v4")).toEqual({
+      versionId: "v4", plainText: raw, entries: [{ key: "value", textValue: raw }],
+    });
+  });
 });

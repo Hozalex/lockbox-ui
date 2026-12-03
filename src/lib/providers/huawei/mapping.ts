@@ -25,11 +25,12 @@ export interface ParsedPayload {
   entries: PayloadEntry[];
 }
 
-export function parsePayload(v: { secret_string?: string; secret_binary?: string }): ParsedPayload {
+export function parsePayload(v: { secret_string?: string; secret_binary?: string }, asText = false): ParsedPayload {
   if (v.secret_binary !== undefined && v.secret_string === undefined) {
     return { format: "binary", entries: [{ key: BINARY_KEY, binaryValue: v.secret_binary }] };
   }
   const raw = v.secret_string ?? "";
+  if (asText) return { format: "plain", entries: [{ key: PLAIN_KEY, textValue: raw }] };
   try {
     const obj = JSON.parse(raw) as unknown;
     if (obj && typeof obj === "object" && !Array.isArray(obj)) {
@@ -93,11 +94,20 @@ export interface Tag {
 
 /** Tags the UI must never set or change directly. */
 export const SYSTEM_TAGS = [ENVIRONMENT_TAG, CREATED_BY_TAG];
+const TEXT_VERSION_TAG_PREFIX = "lbox-text-";
+
+export function textVersionTag(versionId: string): Tag {
+  return { key: TEXT_VERSION_TAG_PREFIX + versionId, value: "true" };
+}
+
+function isTextVersionTag(key: string): boolean {
+  return key.startsWith(TEXT_VERSION_TAG_PREFIX);
+}
 
 /** Labels shown to the UI: every tag except the environment (that's the folder). */
 export function labelsFromTags(tags: Tag[]): Record<string, string> {
   return Object.fromEntries(
-    tags.filter((t) => t.key !== ENVIRONMENT_TAG).map((t) => [t.key, t.value ?? ""])
+    tags.filter((t) => t.key !== ENVIRONMENT_TAG && !isTextVersionTag(t.key)).map((t) => [t.key, t.value ?? ""])
   );
 }
 
@@ -108,7 +118,7 @@ export function environmentOf(tags: Tag[]): string | undefined {
 /** User-supplied labels with system tags removed (environment comes from the folder). */
 export function userLabels(labels: Record<string, string> | undefined): Record<string, string> {
   return Object.fromEntries(
-    Object.entries(labels ?? {}).filter(([k]) => !SYSTEM_TAGS.includes(k.trim()))
+    Object.entries(labels ?? {}).filter(([k]) => !SYSTEM_TAGS.includes(k.trim()) && !isTextVersionTag(k.trim()))
   );
 }
 
@@ -122,7 +132,7 @@ export function diffTags(
   desiredLabels: Record<string, string>
 ): { remove: Tag[]; add: Tag[] } {
   const desired = userLabels(desiredLabels);
-  const cur = current.filter((t) => !SYSTEM_TAGS.includes(t.key));
+  const cur = current.filter((t) => !SYSTEM_TAGS.includes(t.key) && !isTextVersionTag(t.key));
   const remove = cur.filter((t) => !(t.key in desired) || desired[t.key] !== t.value);
   const add = Object.entries(desired)
     .filter(([k, v]) => !cur.some((t) => t.key === k && t.value === v))
