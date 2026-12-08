@@ -3,7 +3,7 @@ import type { HwVersionMeta } from "./mapping";
 vi.mock("./client", () => ({ hwRequest: vi.fn() }));
 vi.mock("./config", async (original) => ({
   ...await original<typeof import("./config")>(),
-  getHuaweiConfig: () => ({ environments: ["prod", "dev"], region: "example-region-1", projectId: "example-project" }),
+  getHuaweiConfig: () => ({ environments: ["prod", "dev", "stage"], region: "example-region-1", projectId: "example-project" }),
 }));
 import { hwRequest } from "./client";
 import { huaweiProvider } from "./index";
@@ -59,8 +59,16 @@ describe("Huawei automatic version retention", () => {
       expect.objectContaining({ path: "/secrets/example-secret/versions/v1", body: { expire_time: NOW + 30 * DAY } }),
     ]);
   });
-  it("keeps only current outside production and expires the rest in 5 days", async () => {
+  it("keeps two active dev versions and expires the rest in 15 days", async () => {
     env = "dev";
+    await add();
+    expect(updates()).toEqual([
+      expect.objectContaining({ path: "/secrets/example-secret/versions/v2", body: { expire_time: NOW + 15 * DAY } }),
+      expect.objectContaining({ path: "/secrets/example-secret/versions/v1", body: { expire_time: NOW + 15 * DAY } }),
+    ]);
+  });
+  it("keeps only current in staging and expires the rest in 5 days", async () => {
+    env = "stage";
     await add();
     expect(updates()).toHaveLength(3);
     for (const request of updates()) expect(request.body).toEqual({ expire_time: NOW + 5 * DAY });

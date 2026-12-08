@@ -12,8 +12,7 @@ import {
 import { hwRequest } from "@/lib/providers/huawei/client";
 import { PayloadCache } from "@/lib/payload-cache";
 import { ListCache } from "@/lib/providers/huawei/list-cache";
-import { getEnvKind } from "@/lib/env-accent";
-import { retentionCandidates } from "@/lib/version-retention";
+import { retentionCandidates, versionRetentionPolicy } from "@/lib/version-retention";
 import type { Payload } from "@/lib/types";
 import type { Secret } from "@/lib/types";
 
@@ -495,7 +494,7 @@ export const huaweiProvider: SecretsProvider = {
     // Determine policy before writing. Never guess non-prod from a missing tag.
     const tags = await secretTags(secret.id);
     const env = requireEnvironment(environmentOf(tags) ?? "");
-    const prod = getEnvKind(env) === "prod";
+    const { keep, days } = versionRetentionPolicy(env);
     const currentId = currentVersionId(await versionMetas(name));
     if (body.baseVersionId && currentId && body.baseVersionId !== currentId) {
       throw new ProviderApiError(409, "Секрет был изменён другим пользователем — обновите страницу");
@@ -537,9 +536,9 @@ export const huaweiProvider: SecretsProvider = {
       if (!newId || !current || !versions.some((v) => v.id === newId)) {
         throw new Error("Новая версия ещё не появилась в списке; очистка пропущена");
       }
-      const candidates = retentionCandidates(versions.map((v) => mapVersion(name, v)), current, prod ? 2 : 1);
+      const candidates = retentionCandidates(versions.map((v) => mapVersion(name, v)), current, keep);
       for (const candidate of candidates) {
-        await expireVersion(name, versions.find((v) => v.id === candidate.id)!, prod ? 30 : 5);
+        await expireVersion(name, versions.find((v) => v.id === candidate.id)!, days);
       }
     } catch (error) {
       const warning = `Версия создана, но автоматическая очистка не завершена: ${(error as Error).message}`;

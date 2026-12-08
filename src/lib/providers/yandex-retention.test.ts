@@ -29,7 +29,15 @@ describe("Yandex retention", () => {
     expect(yc.scheduleVersionDestruction).toHaveBeenCalledWith("secret", { versionId: "v2", pendingPeriod: "2592000s" });
     expect(yc.scheduleVersionDestruction).toHaveBeenCalledWith("secret", { versionId: "v1", pendingPeriod: "2592000s" });
   });
-  it("keeps only the current version outside production", async () => {
+  it("keeps two active dev versions and schedules the rest for 15 days", async () => {
+    vi.mocked(yc.getFolder).mockResolvedValue({ name: "dev" } as Awaited<ReturnType<typeof yc.getFolder>>);
+    await addVersionWithRetention("secret", { payloadEntries: [] });
+    expect(vi.mocked(yc.scheduleVersionDestruction).mock.calls).toEqual([
+      ["secret", { versionId: "v2", pendingPeriod: "1296000s" }],
+      ["secret", { versionId: "v1", pendingPeriod: "1296000s" }],
+    ]);
+  });
+  it("keeps only the current version in staging", async () => {
     vi.mocked(yc.getFolder).mockResolvedValue({ name: "stage" } as Awaited<ReturnType<typeof yc.getFolder>>);
     await addVersionWithRetention("secret", { payloadEntries: [] });
     expect(yc.scheduleVersionDestruction).toHaveBeenCalledTimes(3);

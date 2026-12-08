@@ -1,9 +1,8 @@
 import * as yc from "@/lib/yc-api";
-import { getEnvKind } from "@/lib/env-accent";
 import { log } from "@/lib/logger";
 import type { AddVersionRequest, SecretVersion } from "@/lib/types";
 
-import { retentionCandidates } from "@/lib/version-retention";
+import { retentionCandidates, versionRetentionPolicy } from "@/lib/version-retention";
 export { retentionCandidates } from "@/lib/version-retention";
 
 export async function addVersionWithRetention(secretId: string, body: AddVersionRequest) {
@@ -11,7 +10,7 @@ export async function addVersionWithRetention(secretId: string, body: AddVersion
   // unexpectedly destructive non-production policy.
   const before = await yc.getSecret(secretId);
   const folder = await yc.getFolder(before.folderId);
-  const prod = getEnvKind(folder.name) === "prod";
+  const { keep, days } = versionRetentionPolicy(folder.name);
   const operation = await yc.addVersion(secretId, body);
   const completed = await yc.waitOperation(operation);
   try {
@@ -27,10 +26,10 @@ export async function addVersionWithRetention(secretId: string, body: AddVersion
     if (typeof newId !== "string" || !versions.some((v) => v.id === newId)) {
       throw new Error("Новая версия ещё не появилась в списке; очистка пропущена");
     }
-    for (const version of retentionCandidates(versions, secret.currentVersion.id, prod ? 2 : 1)) {
+    for (const version of retentionCandidates(versions, secret.currentVersion.id, keep)) {
       await yc.waitOperation(await yc.scheduleVersionDestruction(secretId, {
         versionId: version.id,
-        pendingPeriod: `${(prod ? 30 : 5) * 86400}s`,
+        pendingPeriod: `${days * 86400}s`,
       }));
     }
     return completed;
